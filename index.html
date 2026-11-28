@@ -184,6 +184,35 @@ input[type=range]{accent-color:var(--acc);width:120px}
 // The PC's current tunnel address is published in mirror.json next to this page.
 let API = location.origin;
 const ON_PAGES = /github\.io$/.test(location.hostname);
+// Pinggy (the tunnel that works in the car) shows a warning page to browsers unless the
+// request carries X-Pinggy-No-Screen. <audio>/<img> can't send headers, so through Pinggy
+// we fetch media ourselves and hand the browser blob: URLs.
+const needsHdr = () => /pinggy/.test(API);
+function xf(url, opts = {}) {
+  if (!/pinggy/.test(url)) return fetch(url, opts);
+  return fetch(url, {...opts, headers: {...(opts.headers || {}), 'X-Pinggy-No-Screen': '1'}});
+}
+const blobCache = new Map();
+function blobUrl(url) {
+  if (!needsHdr()) return Promise.resolve(url);
+  if (!blobCache.has(url)) blobCache.set(url, xf(url).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => URL.createObjectURL(b)).catch(e => { blobCache.delete(url); throw e; }));
+  return blobCache.get(url);
+}
+function setBg(el, url) { if (!url) { el.style.backgroundImage = ''; return; } blobUrl(url).then(u => el.style.backgroundImage = `url("${u}")`).catch(() => {}); }
+const imgIO = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { imgIO.unobserve(e.target); loadImg(e.target); } }), {rootMargin: '300px'}) : null;
+function loadImg(img) { blobUrl(img.dataset.src).then(u => img.src = u).catch(() => img.remove()); }
+function hydrateImgs() { document.querySelectorAll('img[data-src]:not([src])').forEach(i => imgIO ? imgIO.observe(i) : loadImg(i)); }
+async function loadAudio(vid, onProgress) {     // returns a src for <audio>
+  const url = API + '/media/' + vid;
+  if (!needsHdr()) return url;
+  const r = await xf(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const total = +r.headers.get('Content-Length') || 0;
+  if (!r.body || !r.body.getReader) return URL.createObjectURL(await r.blob());
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length; if (total && onProgress) onProgress(got / total); }
+  return URL.createObjectURL(new Blob(parts, {type: 'audio/mp4'}));
+}
 async function findMirror() {
   if (!ON_PAGES) return true;
   const OWNER = 'ballroomstyle-beep', REPO = 'solo-karaoke';
@@ -196,14 +225,14 @@ async function findMirror() {
   ];
   const urls = [];
   for (const src of srcs) {           // collect every published address (Pages copy can lag a minute)
-    try { const m = await timeout((await timeout(src(), 15000)).json(), 15000); if (m.url && !urls.includes(m.url)) urls.push(m.url); } catch {}
+    try { const m = await timeout((await timeout(src(), 15000)).json(), 15000); for (const u of [...(m.urls || []), m.url]) if (u && !urls.includes(u)) urls.push(u); } catch {}
   }
   if (!urls.length) return false;
   // slow car networks: the first connection to the tunnel can take a long time, so be patient and retry
   for (let attempt = 1; attempt <= 3; attempt++) {
     for (const u of urls) {
       say(`Подключаюсь к караоке-компьютеру… попытка ${attempt}`);
-      try { const r = await timeout(fetch(u + '/health?t=' + Date.now(), {cache: 'no-store'}), 25000); if (r.ok) { API = u; return true; } } catch {}
+      try { const r = await timeout(xf(u + '/health?t=' + Date.now(), {cache: 'no-store'}), 25000); if (r.ok) { API = u; return true; } } catch {}
     }
   }
   API = urls[0];                      // last resort: try the catalog anyway
@@ -225,7 +254,7 @@ let fontScale = store.get('sk_font', 1);
 function cardHTML(s, i) {
   const fav = favs.includes(s.id), h = hue(s.artist + s.title);
   return `<button class="card fade" data-id="${esc(s.id)}" style="animation-delay:${Math.min(i, 10) * 35}ms">
-    <div class="cv">${s.cover ? `<img loading="lazy" alt="" src="${coverUrl(s.cover, 400)}" onload="this.classList.add('ok')" onerror="this.remove()">` :
+    <div class="cv">${s.cover ? `<img alt="" ${needsHdr() ? `data-src="${coverUrl(s.cover, 400)}"` : `loading="lazy" src="${coverUrl(s.cover, 400)}"`} onload="this.classList.add('ok')" onerror="this.remove()">` :
       `<div class="gen" style="background:linear-gradient(140deg,hsl(${h} 70% 45%),hsl(${(h + 60) % 360} 70% 28%))">${esc(s.title)}<small>${esc(s.artist)}</small></div>`}
       ${fav ? '<span class="fav">★</span>' : ''}<span class="play">▶</span></div>
     <div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></button>`;
@@ -235,8 +264,8 @@ const songOf = id => SONGS[id] || extra[id];
 let heroList = [], heroI = 0, heroT = null;
 function setHero() {
   const el = document.querySelector('.hero'); if (!el || !heroList.length) return;
-  const s = heroList[heroI % heroList.length], cv = `url("${coverUrl(s.cover)}")`;
-  el.querySelector('.bg').style.backgroundImage = cv; el.querySelector('.art').style.backgroundImage = cv;
+  const s = heroList[heroI % heroList.length];
+  setBg(el.querySelector('.bg'), coverUrl(s.cover)); setBg(el.querySelector('.art'), coverUrl(s.cover));
   el.querySelector('h1').textContent = s.title; el.querySelector('.who').textContent = s.artist;
   el.querySelector('.info').textContent = [s.album_title || s.album, s.duration ? fmt(s.duration) : ''].filter(Boolean).join(' · ');
   el.dataset.id = s.id;
@@ -269,7 +298,7 @@ function viewSearch(q) {
   $('view').innerHTML = `<div class="pagehead fade"><h1>«${esc(q)}»</h1><p>В каталоге: ${hits.length}</p></div>
     <div class="grid" style="margin-top:22px">${hits.map(cardHTML).join('')}</div>
     <div class="more" id="more"><div class="spin"></div><div>Ищу ещё в базе текстов песен…</div></div>`;
-  fetch(API + '/api/lyrics-search?q=' + encodeURIComponent(q)).then(r => r.json()).then(list => {
+  xf(API + '/api/lyrics-search?q=' + encodeURIComponent(q)).then(r => r.json()).then(list => {
     if (seq !== searchSeq || !$('more')) return;
     const known = new Set(hits.map(s => norm(s.artist + s.title)));
     list = list.filter(s => !known.has(norm(s.artist + s.title)));
@@ -292,6 +321,7 @@ $('home').onclick = () => { $('q').value = ''; go('home'); };
 let qT = null;
 $('q').oninput = () => { clearTimeout(qT); qT = setTimeout(() => { const q = $('q').value.trim(); if (q.length >= 2) viewSearch(q); else if (view === 'search') go('home'); }, 500); };
 $('q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(qT); const q = $('q').value.trim(); if (q) viewSearch(q); $('q').blur(); } };
+new MutationObserver(() => hydrateImgs()).observe($('view'), {childList: true, subtree: true});
 $('view').addEventListener('click', e => { const c = e.target.closest('.card'); if (c) openSong(c.dataset.id); });
 
 // ---------------------------------------------------------------- stage
@@ -356,7 +386,7 @@ function pollWords(s) {
   wordsPoll = setTimeout(async () => {
     if (cur !== s) return;
     try {
-      const r = await fetch(API + '/api/words/' + encodeURIComponent(s.id));
+      const r = await xf(API + '/api/words/' + encodeURIComponent(s.id));
       if (r.status === 200) { const j = await r.json(); if (cur === s) { lines = fromWords(j); li = null; toast('✨ Синхронизация по слогам готова'); } return; }
     } catch {}
     pollWords(s);
@@ -379,7 +409,7 @@ async function openSong(id) {
   if (!s && id.startsWith('lr:') && window._lr && window._lr[id]) s = {...window._lr[id]};
   if (!s) return;
   if (!SONGS[s.id]) {   // song from the lyrics search: register it on the mirror
-    const r = await fetch(API + '/api/adhoc?' + new URLSearchParams({artist: s.artist, title: s.title, duration: s.duration || '', lrclib: s.lrclib || '', cover: s.cover || ''})).then(r => r.json());
+    const r = await xf(API + '/api/adhoc?' + new URLSearchParams({artist: s.artist, title: s.title, duration: s.duration || '', lrclib: s.lrclib || '', cover: s.cover || ''})).then(r => r.json());
     s = {...s, id: r.id};
     extra[s.id] = {id: s.id, artist: s.artist, title: s.title, duration: s.duration, lrclib: s.lrclib, cover: s.cover}; store.set('sk_extra', extra);
   }
@@ -387,8 +417,7 @@ async function openSong(id) {
   cur = s; li = null; lines = []; offset = 0;
   AU.pause();
   $('stitle').textContent = s.title; $('sartist').textContent = s.artist;
-  const cv = s.cover ? `url("${coverUrl(s.cover)}")` : '';
-  $('sbg').style.backgroundImage = cv; $('smini').style.backgroundImage = s.cover ? `url("${coverUrl(s.cover, 120)}")` : '';
+  setBg($('sbg'), s.cover ? coverUrl(s.cover) : ''); setBg($('smini'), s.cover ? coverUrl(s.cover, 120) : '');
   const h = hue(s.artist + s.title);
   $('blob1').style.background = `hsl(${h} 90% 55%)`; $('blob2').style.background = `hsl(${(h + 70) % 360} 90% 55%)`;
   $('sfav').textContent = favs.includes(s.id) ? '★' : '☆';
@@ -400,7 +429,7 @@ async function openSong(id) {
   AU.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; AU.play().catch(() => {});  // unlock audio inside the tap
   let d;
   try {
-    const r = await fetch(API + '/api/song/' + encodeURIComponent(s.id));
+    const r = await xf(API + '/api/song/' + encodeURIComponent(s.id));
     d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
   } catch (e) {
     if (cur !== s) return;
@@ -412,7 +441,9 @@ async function openSong(id) {
   if (!d.words && d.words_pending) { pollWords(s); setTimeout(() => cur === s && toast('Точная синхронизация по слогам готовится — включится сама'), 4000); }
   renderVersions(); $('oval').textContent = fmtOff();
   loading('Загружаю минус…', d.channel ? 'Версия: ' + d.channel : '');
-  AU.src = API + '/media/' + d.video;
+  try { AU.src = await loadAudio(d.video, f => cur === s && loading('Загружаю минус… ' + Math.round(f * 100) + '%', d.channel ? 'Версия: ' + d.channel : '')); }
+  catch (e) { if (cur === s) loading('Не удалось загрузить минус', 'Попробуй другую версию в настройках ⚙', false); return; }
+  if (cur !== s) return;
   AU.play().catch(() => { wantPlay = false; $('sload').classList.remove('on'); toast('Нажми ▶, чтобы начать'); });
   cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
   showUI();
@@ -436,7 +467,7 @@ const setFont = v => { fontScale = Math.max(.6, Math.min(1.8, Math.round(v * 10)
 $('fminus').onclick = () => setFont(fontScale - .1); $('fplus').onclick = () => setFont(fontScale + .1); setFont(fontScale);
 const fmtOff = () => (offset >= 0 ? '+' : '−') + Math.abs(offset).toFixed(2).replace('.', ',') + ' с';
 let offT = null;
-const nudge = d => { if (!cur) return; offset = Math.round((offset + d) * 100) / 100; li = null; $('oval').textContent = fmtOff(); clearTimeout(offT); const id = cur.id, o = offset; offT = setTimeout(() => fetch(API + `/api/offset?id=${encodeURIComponent(id)}&offset=${o}`), 800); };
+const nudge = d => { if (!cur) return; offset = Math.round((offset + d) * 100) / 100; li = null; $('oval').textContent = fmtOff(); clearTimeout(offT); const id = cur.id, o = offset; offT = setTimeout(() => xf(API + `/api/offset?id=${encodeURIComponent(id)}&offset=${o}`), 800); };
 $('ominus').onclick = () => nudge(-.25); $('oplus').onclick = () => nudge(.25);
 function renderVersions() {
   const d = cur.data, list = d.candidates || [];
@@ -444,10 +475,11 @@ function renderVersions() {
 }
 $('vers').onclick = async e => {
   const b = e.target.closest('button'); if (!b || !cur || !cur.data) return;
-  const r = await fetch(API + `/api/pick?id=${encodeURIComponent(cur.id)}&video=${b.dataset.v}`).then(r => r.json()).catch(() => ({}));
+  const r = await xf(API + `/api/pick?id=${encodeURIComponent(cur.id)}&video=${b.dataset.v}`).then(r => r.json()).catch(() => ({}));
   cur.data.video = b.dataset.v; offset = r.offset || 0; $('oval').textContent = fmtOff(); renderVersions(); li = null;
   loading('Загружаю другую версию…', 'Если текст разойдётся — подвинь синхронизацию.');
-  AU.src = API + '/media/' + b.dataset.v; wantPlay = true; AU.play().catch(() => {});
+  try { AU.src = await loadAudio(b.dataset.v, f => loading('Загружаю другую версию… ' + Math.round(f * 100) + '%')); } catch { loading('Не удалось загрузить минус', '', false); return; }
+  wantPlay = true; AU.play().catch(() => {});
 };
 AU.onplay = () => { $('pp').textContent = '❚❚'; showUI(); };
 AU.onpause = () => { $('pp').textContent = '▶'; showUI(); };
@@ -455,7 +487,7 @@ AU.onwaiting = () => { if (cur && cur.data) loading('Буферизация…')
 AU.onplaying = () => { if (cur && cur.data) $('sload').classList.remove('on'); };
 AU.onloadedmetadata = () => { if (cur && cur.data) $('tdur').textContent = fmt(AU.duration); };
 AU.onended = () => { if (cur && cur.data) $('fin').classList.add('on'); };
-AU.onerror = () => { if (cur && cur.data && AU.src.includes('/media/')) loading('Не удалось загрузить минус', 'Попробуй другую версию в настройках ⚙', false); };
+AU.onerror = () => { if (cur && cur.data && !AU.src.startsWith('data:')) loading('Не удалось загрузить минус', 'Попробуй другую версию в настройках ⚙', false); };
 $('again').onclick = () => { $('fin').classList.remove('on'); AU.currentTime = 0; li = null; AU.play(); };
 $('finback').onclick = () => $('sback').click();
 const seekTo = x => { const r = $('seek').getBoundingClientRect(); if (!AU.duration) return; AU.currentTime = Math.max(0, Math.min(1, (x - r.left) / r.width)) * AU.duration; li = null; };
@@ -471,7 +503,7 @@ document.addEventListener('keydown', e => {
 (async () => {
   $('view').innerHTML = '<div style="height:80vh;display:grid;place-items:center;text-align:center"><div><div class="spin" style="margin:0 auto 16px"></div><div id="connmsg" style="color:var(--dim)">Загрузка…</div></div></div>';
   if (!(await findMirror())) { $('view').innerHTML = '<div class="pagehead"><h1>Караоке-компьютер не отвечает</h1><p>Проверь, что компьютер дома включён и не спит, и обнови страницу.</p><div class="cta"><button class="btn" onclick="location.reload()">Обновить</button></div></div>'; return; }
-  try { CAT = await fetch(API + '/api/catalog').then(r => r.json()); if (!CAT || !CAT.songs) throw 0; }
+  try { CAT = await xf(API + '/api/catalog').then(r => r.json()); if (!CAT || !CAT.songs) throw 0; }
   catch (e) { $('view').innerHTML = '<div class="pagehead"><h1>Караоке-компьютер не отвечает</h1><p>Проверь, что компьютер дома включён.</p></div>'; return; }
   SONGS = CAT.songs;
   if (location.hash) history.replaceState(null, '', location.pathname);
