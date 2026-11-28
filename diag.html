@@ -46,7 +46,10 @@ function run(t, cfUrl) {
   });
 }
 fetch('mirror.json?t=' + Date.now(), {cache: 'no-store'}).then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (m) {
+  var list = [tests[0], tests[1], tests[2]];
+  (m.urls || [m.url]).forEach(function (u) { if (u) list.push([u.replace(/^https:\/\//, '').split('.').slice(-2).join('.') + ' (как сайт)', u + '/health', 'cors']); });
+  list.push(tests[8], tests[9]);
   var chain = Promise.resolve();
-  tests.forEach(function (t) { chain = chain.then(function () { return run(t, m.url); }); });
+  list.forEach(function (t) { chain = chain.then(function () { return run(t, m.url); }); });
 });
 </script></body></html>
