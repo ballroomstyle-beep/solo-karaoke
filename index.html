@@ -237,7 +237,8 @@ async function findMirror() {
   // hanging request), go to the Pinggy address after 12 s
   let jumped = false;
   const jump = () => { if (jumped || !direct) return; jumped = true; say('Переключаюсь на запасной адрес…'); location.replace(direct + '/' + location.hash); };
-  const deadline = direct ? setTimeout(jump, 12000) : null;
+  if (direct) { jump(); return new Promise(() => {}); }   // Pinggy works everywhere incl. the car: go straight there
+  const deadline = null;
   // the car network can't reach Cloudflare: after one patient try, move to the Pinggy address itself
   for (let attempt = 1; attempt <= (direct ? 1 : 3); attempt++) {
     for (const u of urls) {
