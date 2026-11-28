@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solo · проверка связи</title>
+<style>
+body{margin:0;background:#0b0910;color:#f3effa;font:20px/1.4 system-ui,"Segoe UI",Roboto,sans-serif;padding:24px}
+h1{font-size:28px;margin:0 0 6px}p{color:#a49cbc;margin:0 0 18px}
+.r{display:flex;gap:14px;align-items:center;padding:12px 16px;border-radius:12px;background:#17121f;margin-bottom:8px}
+.r b{min-width:34px;font-size:24px}.r span{flex:1}.r i{color:#a49cbc;font-style:normal;font-size:16px}
+code{font-size:13px;color:#6f6889;word-break:break-all}
+</style></head><body>
+<h1>Проверка связи караоке</h1>
+<p>Сделай скриншот этой страницы, когда все строки заполнятся.</p>
+<div id="out"></div>
+<p style="margin-top:18px"><code id="ua"></code></p>
+<script>
+var tests = [
+  ['GitHub API', 'https://api.github.com/repos/ballroomstyle-beep/solo-karaoke/contents/mirror.json?ref=main', 'cors'],
+  ['GitHub raw', 'https://raw.githubusercontent.com/ballroomstyle-beep/solo-karaoke/main/mirror.json', 'cors'],
+  ['Эта страница (mirror.json)', 'mirror.json', 'cors'],
+  ['Туннель Cloudflare', '@cf', 'cors'],
+  ['Туннель Cloudflare (без CORS)', '@cf', 'no-cors'],
+  ['Туннель Serveo', 'https://bddf87f8c97ec9c1-185-170-154-151.serveousercontent.com/health', 'no-cors'],
+  ['Туннель Pinggy 1', 'https://dytol-185-170-154-151.free.pinggy.net/health', 'no-cors'],
+  ['Туннель Pinggy 2', 'https://taynh-185-170-154-151.run.pinggy-free.link/health', 'no-cors'],
+  ['Яндекс (контроль)', 'https://ya.ru/favicon.ico', 'no-cors'],
+  ['Cloudflare сайт (контроль)', 'https://www.cloudflare.com/favicon.ico', 'no-cors']
+];
+document.getElementById('ua').textContent = navigator.userAgent;
+var out = document.getElementById('out');
+function row(name) { var d = document.createElement('div'); d.className = 'r'; d.innerHTML = '<b>⏳</b><span>' + name + '</span><i></i>'; out.appendChild(d); return d; }
+function run(t, cfUrl) {
+  var d = row(t[0]), url = t[1] === '@cf' ? (cfUrl ? cfUrl + '/health' : null) : t[1];
+  if (!url) { d.querySelector('b').textContent = '—'; d.querySelector('i').textContent = 'нет адреса'; return Promise.resolve(); }
+  var t0 = Date.now(), done = false;
+  return new Promise(function (res) {
+    var timer = setTimeout(function () { if (!done) { done = true; d.querySelector('b').textContent = '❌'; d.querySelector('i').textContent = 'нет ответа 15 с'; res(); } }, 15000);
+    fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), {mode: t[2], cache: 'no-store'}).then(function (r) {
+      if (done) return; done = true; clearTimeout(timer);
+      d.querySelector('b').textContent = (t[2] === 'no-cors' || r.ok) ? '✅' : '⚠️';
+      d.querySelector('i').textContent = (t[2] === 'no-cors' ? 'доступен' : 'HTTP ' + r.status) + ', ' + (Date.now() - t0) + ' мс';
+      res();
+    }).catch(function (e) {
+      if (done) return; done = true; clearTimeout(timer);
+      d.querySelector('b').textContent = '❌'; d.querySelector('i').textContent = (e && e.message || 'ошибка') + ', ' + (Date.now() - t0) + ' мс'; res();
+    });
+  });
+}
+fetch('mirror.json?t=' + Date.now(), {cache: 'no-store'}).then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (m) {
+  var chain = Promise.resolve();
+  tests.forEach(function (t) { chain = chain.then(function () { return run(t, m.url); }); });
+});
+</script></body></html>
