@@ -187,22 +187,27 @@ const ON_PAGES = /github\.io$/.test(location.hostname);
 async function findMirror() {
   if (!ON_PAGES) return true;
   const OWNER = 'ballroomstyle-beep', REPO = 'solo-karaoke';
+  const say = t => { const e = document.getElementById('connmsg'); if (e) e.textContent = t; };
+  const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
   const srcs = [
-    () => fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/mirror.json?ref=main&t=${Date.now()}`, {headers: {Accept: 'application/vnd.github.raw+json'}, cache: 'no-store'}),
-    () => fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/mirror.json?t=${Date.now()}`, {cache: 'no-store'}),
     () => fetch(`mirror.json?t=${Date.now()}`, {cache: 'no-store'}),
+    () => fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/mirror.json?t=${Date.now()}`, {cache: 'no-store'}),
+    () => fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/mirror.json?ref=main&t=${Date.now()}`, {headers: {Accept: 'application/vnd.github.raw+json'}, cache: 'no-store'}),
   ];
-  const tried = new Set();
-  for (const src of srcs) {
-    try {
-      const m = await (await src()).json();
-      if (!m.url || tried.has(m.url)) continue;
-      tried.add(m.url);
-      const ok = await Promise.race([fetch(m.url + '/health', {cache: 'no-store'}).then(r => r.ok), new Promise(r => setTimeout(() => r(false), 9000))]).catch(() => false);
-      if (ok) { API = m.url; return true; }
-    } catch {}
+  const urls = [];
+  for (const src of srcs) {           // collect every published address (Pages copy can lag a minute)
+    try { const m = await timeout((await timeout(src(), 15000)).json(), 15000); if (m.url && !urls.includes(m.url)) urls.push(m.url); } catch {}
   }
-  return false;
+  if (!urls.length) return false;
+  // slow car networks: the first connection to the tunnel can take a long time, so be patient and retry
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    for (const u of urls) {
+      say(`Подключаюсь к караоке-компьютеру… попытка ${attempt}`);
+      try { const r = await timeout(fetch(u + '/health?t=' + Date.now(), {cache: 'no-store'}), 25000); if (r.ok) { API = u; return true; } } catch {}
+    }
+  }
+  API = urls[0];                      // last resort: try the catalog anyway
+  return 'maybe';
 }
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -464,9 +469,9 @@ document.addEventListener('keydown', e => {
 });
 
 (async () => {
-  $('view').innerHTML = '<div style="height:80vh;display:grid;place-items:center"><div class="spin"></div></div>';
+  $('view').innerHTML = '<div style="height:80vh;display:grid;place-items:center;text-align:center"><div><div class="spin" style="margin:0 auto 16px"></div><div id="connmsg" style="color:var(--dim)">Загрузка…</div></div></div>';
   if (!(await findMirror())) { $('view').innerHTML = '<div class="pagehead"><h1>Караоке-компьютер не отвечает</h1><p>Проверь, что компьютер дома включён и не спит, и обнови страницу.</p><div class="cta"><button class="btn" onclick="location.reload()">Обновить</button></div></div>'; return; }
-  try { CAT = await fetch(API + '/api/catalog').then(r => r.json()); }
+  try { CAT = await fetch(API + '/api/catalog').then(r => r.json()); if (!CAT || !CAT.songs) throw 0; }
   catch (e) { $('view').innerHTML = '<div class="pagehead"><h1>Караоке-компьютер не отвечает</h1><p>Проверь, что компьютер дома включён.</p></div>'; return; }
   SONGS = CAT.songs;
   if (location.hash) history.replaceState(null, '', location.pathname);
