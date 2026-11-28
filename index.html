@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solo · Караоке</title>
+<style>
+html,body{margin:0;height:100%;background:#0d0b14;color:#f3effa;font:18px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{display:grid;place-items:center;text-align:center;background:radial-gradient(900px 500px at 20% -10%,#2a1846 0,transparent 60%),#0d0b14}
+.spin{width:44px;height:44px;border:4px solid #ffffff22;border-top-color:#ff4f8b;border-radius:50%;animation:r .8s linear infinite;margin:0 auto 18px}
+@keyframes r{to{transform:rotate(1turn)}}
+.err{color:#ff8a9c;max-width:520px;padding:0 20px}
+button{margin-top:18px;padding:12px 22px;border:0;border-radius:14px;background:linear-gradient(135deg,#ff4f8b,#7c5cff);color:#fff;font:inherit;font-weight:700}
+</style>
+</head>
+<body>
+<div id="box"><div class="spin"></div><div>🎤 Подключаюсь к караоке…</div></div>
+<script>
+// The karaoke itself runs on the home PC behind a tunnel whose address changes on every restart.
+// mirror.json (updated automatically by mirror/start.sh) holds the current address.
+const OWNER = 'ballroomstyle-beep', REPO = 'solo-karaoke';
+const sources = [
+  () => fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/mirror.json?ref=main&t=${Date.now()}`, {headers: {Accept: 'application/vnd.github.raw+json'}, cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject(r.status)),
+  () => fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/mirror.json?t=${Date.now()}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject(r.status)),
+  () => fetch(`mirror.json?t=${Date.now()}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject(r.status)),
+];
+const alive = url => Promise.race([fetch(url + '/health', {cache: 'no-store'}).then(r => r.ok), new Promise(r => setTimeout(() => r(false), 9000))]).catch(() => false);
+(async () => {
+  const seen = new Set();
+  for (const src of sources) {
+    try {
+      const m = await src();
+      if (!m.url || seen.has(m.url)) continue;
+      seen.add(m.url);
+      if (await alive(m.url)) { location.replace(m.url + location.hash); return; }
+    } catch (e) {}
+  }
+  document.getElementById('box').innerHTML = '<div class="err">Караоке-компьютер сейчас не отвечает.<br>Проверь, что компьютер дома включён и не спит, и попробуй ещё раз.</div><button onclick="location.reload()">Обновить</button>';
+})();
+</script>
+</body>
+</html>
