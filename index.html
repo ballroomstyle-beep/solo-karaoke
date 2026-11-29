@@ -99,6 +99,14 @@ main{padding:0 0 70px;position:relative;z-index:3;margin-top:-30px}
 .w{position:relative;display:inline-block;white-space:pre;color:#ffffff70}
 .ln.cur .w::after{content:attr(data-t);position:absolute;left:0;top:0;white-space:pre;color:#fff;clip-path:inset(-30px calc(100% - var(--p,0%)) -30px -30px);text-shadow:0 0 16px #ff3d7fcc,0 0 3px #fff8}
 .ln.next .w,.ln.next2 .w,.ln.prev .w{color:inherit}
+#lyr [data-voice]{color:var(--voice)}
+#lyr [data-voice=a]{--voice:#71e3ff;--voice-dim:#71e3ff91}
+#lyr [data-voice=b]{--voice:#ffaddb;--voice-dim:#ffaddb91}
+#lyr [data-voice=both]{--voice:#ece1ff;--voice-dim:#ece1ff91}
+#stage #lyr .cur[data-voice] .w{color:var(--voice-dim)}
+#stage #lyr .cur[data-voice] .w::after{color:var(--voice);text-shadow:0 0 14px var(--voice-dim)}
+.voice-label{display:inline-block;vertical-align:middle;margin-inline-end:.55em;padding:.18em .55em;border:1px solid currentColor;border-radius:1em;font-size:.43em;white-space:nowrap;line-height:1.2}
+[data-voice=both] .voice-label{border-color:transparent;background:linear-gradient(90deg,#71e3ff,#ffaddb);color:#20152d;text-shadow:none}
 .count{display:flex;gap:18px;justify-content:center;height:30px;margin-bottom:6px}
 .count i{width:22px;height:22px;border-radius:50%;background:#ffffff30;transition:.3s}
 .count i.on{background:var(--acc);box-shadow:0 0 22px var(--acc)}
@@ -409,14 +417,49 @@ function parseLRC(txt) {     // fallback when syllable timing is not ready: spre
     let acc = 0;
     res.push({t: L.t, end, exact: false, words: ws.map(w => { const a = L.t + acc / total * span; acc += w.length + 1.5; return {syl: [{s: w, a, b: L.t + acc / total * span}]}; })});
   }
-  return tidyLines(res);
+  return markDuet(tidyLines(res), cur?.id);
 }
 function fromWords(j) {      // syllable-accurate timing from the mirror (Demucs + forced alignment)
   const L = (j.lines || []).filter(l => l.words && l.words.length).map(l => ({
     t: l.t, end: l.e, exact: !l.fallback,
     words: l.words.map(w => ({syl: (w.s && w.s.length ? w.s : [[w.w, w.t, w.e]]).map(x => ({s: x[0], a: +x[1], b: +x[2]}))}))
   }));
-  return tidyLines(L);
+  return markDuet(tidyLines(L), cur?.id);
+}
+// Curated section boundaries use lyric text, not timestamps: the same map works
+// with LRC and with syllable data, and does not depend on the chosen backing track.
+const duets = new Map([
+  ['lady-gaga-bradley-cooper-shallow', {
+    names: {a: 'Bradley', b: 'Gaga'}, // https://genius.com/lady-gaga-shallow-lyrics
+    sections: [[/^tell me somethin(?:g)? girl\b/, 'a'], [/^tell me somethin(?:g)? boy\b/, 'b'],
+      [/^in the sha/, 'both'], [/^(?:o+h|a+h|hoo)\b/, 'b'], [/^in the sha/, 'both']]
+  }],
+  ['artik-asti-nedelimy', {
+    names: {a: 'Artik', b: 'Asti'}, // AZLyrics (choruses), Genius (lead in the bridge)
+    sections: [[/^давай забудем(?: |$)/u, 'b'], [/^глаза в глаза/u, 'both'],
+      [/^мы неделимы с тобой/u, 'b'], [/^что то так тянет/u, 'a'], [/^мне так мало/u, 'b'],
+      [/^глаза в глаза/u, 'both'], [/^мы неделимы(?:$| мы неделимы)/u, 'b']]
+  }]
+]);
+function markDuet(lines, id) {
+  const duet = duets.get(id);
+  if (!duet) return lines;
+  const texts = lines.map(l => l.words.map(w => w.syl.map(x => x.s).join('')).join(' ')
+    .toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
+  const boundaries = [];
+  for (const [anchor] of duet.sections) {
+    const i = texts.findIndex((text, i) => i > (boundaries.at(-1) ?? -1) && anchor.test(text));
+    if (i < 0) return lines; // Unknown lyrics: never guess who sings.
+    boundaries.push(i);
+  }
+  boundaries.forEach((start, i) => {
+    const role = duet.sections[i][1];
+    for (let j = start; j < (boundaries[i + 1] ?? lines.length); j++) {
+      lines[j].role = role;
+      lines[j].voice = role === 'both' ? 'Вместе' : duet.names[role];
+    }
+  });
+  return lines;
 }
 // Make the line flow clean: lines in order, syllables monotonic, and every line FINISHES filling
 // before the next one takes over (alignment often lets a line's tail overlap the next line by ~1 s,
@@ -443,7 +486,7 @@ function tidyLines(L) {
   return L;
 }
 const lineHTML = (l, cls) => !l ? `<div class="ln ${cls}">&nbsp;</div>` :
-  `<div class="ln ${cls}">${l.words.map(w => `<span class="wd">${w.syl.map(x => `<span class="w" data-t="${esc(x.s)}">${esc(x.s)}</span>`).join('')}</span>`).join(' ')}</div>`;
+  `<div class="ln ${cls}"${l.role ? ` data-voice="${l.role}"` : ''}>${l.voice ? `<span class="voice-label">${esc(l.voice)}</span>` : ''}${l.words.map(w => `<span class="wd">${w.syl.map(x => `<span class="w" data-t="${esc(x.s)}">${esc(x.s)}</span>`).join('')}</span>`).join(' ')}</div>`;
 function renderLyrics(t) {
   let i = -1;
   for (let k = 0; k < lines.length; k++) { if (lines[k].t <= t + 0.05) i = k; else break; }
