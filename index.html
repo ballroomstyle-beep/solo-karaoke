@@ -159,7 +159,7 @@ input[type=range]{accent-color:var(--acc);width:120px}
     <h3>Размер текста</h3>
     <div class="prow"><button class="pill" id="fminus">A−</button><div class="pv" id="fval">100%</div><button class="pill" id="fplus">A+</button></div>
     <h3>Синхронизация текста</h3>
-    <div class="prow"><button class="pill" id="ominus">−0,25 с</button><div class="pv" id="oval">0,0 с</div><button class="pill" id="oplus">+0,25 с</button></div>
+    <div class="prow"><button class="pill" id="ominus1">−1</button><button class="pill" id="ominus">−¼</button><div class="pv" id="oval">0,0 с</div><button class="pill" id="oplus">+¼</button><button class="pill" id="oplus1">+1</button></div>
     <div style="color:var(--dim2);font-size:13px;margin:-8px 0 14px">Текст спешит — жми «+», отстаёт — «−». Запомнится для этой песни.</div>
     <h3>Версия минуса</h3>
     <div class="vers" id="vers"></div>
@@ -202,8 +202,8 @@ function setBg(el, url) { if (!url) { el.style.backgroundImage = ''; return; } b
 const imgIO = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { imgIO.unobserve(e.target); loadImg(e.target); } }), {rootMargin: '300px'}) : null;
 function loadImg(img) { blobUrl(img.dataset.src).then(u => img.src = u).catch(() => img.remove()); }
 function hydrateImgs() { document.querySelectorAll('img[data-src]:not([src])').forEach(i => imgIO ? imgIO.observe(i) : loadImg(i)); }
-async function loadAudio(vid, onProgress) {     // returns a src for <audio>
-  const url = API + '/media/' + vid;
+async function loadAudio(vid, onProgress) {     // returns a src for <audio>; vid = YouTube id or '/minus/<song>.m4a'
+  const url = API + (vid.startsWith('/') ? vid : '/media/' + vid);
   if (!needsHdr()) return url;
   const r = await xf(url);
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -338,7 +338,34 @@ $('view').addEventListener('click', e => { const c = e.target.closest('.card'); 
 
 // ---------------------------------------------------------------- stage
 const AU = $('au');
-let cur = null, lines = [], offset = 0, li = null, uiT = null, wantPlay = false, raf = 0;
+let cur = null, lines = [], offset = 0, li = null, uiT = null, wantPlay = false, raf = 0, src = 'karaoke', minusPoll = null, warp = null, warpPoll = null;
+// warp = [[original_t, karaoke_t], ...] from mirror/align2.py: exact time map for the karaoke upload
+function karToOrig(t) {
+  const p = warp; if (!p || !p.length) return t;
+  if (t <= p[0][1]) return p[0][0] + (t - p[0][1]);
+  const n = p.length - 1; if (t >= p[n][1]) return p[n][0] + (t - p[n][1]);
+  let lo = 0, hi = n; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (p[m][1] <= t) lo = m; else hi = m; }
+  const a = p[lo], b = p[hi], k = b[1] > a[1] ? (t - a[1]) / (b[1] - a[1]) : 0;
+  return a[0] + k * (b[0] - a[0]);
+}
+const lyrT = () => (src === 'karaoke' && warp ? karToOrig(AU.currentTime) : AU.currentTime) - offset;
+function setWarp(w, s) {   // w = {video, points, sim, nudge}
+  if (!cur || cur !== s || src !== 'karaoke' || !w || !w.points || w.video !== cur.data.video) return false;
+  warp = w.points; offset = w.nudge || 0; li = null; $('oval').textContent = fmtOff();
+  if (w.sim != null && w.sim < 0.55) setTimeout(() => cur === s && warp && toast('Эта караоке-версия сильно отличается от оригинала. Для точного текста выбери в ⚙ «🎙 Оригинал без вокала»'), 1500);
+  return true;
+}
+function pollWarp(s, vid) {
+  clearTimeout(warpPoll);
+  warpPoll = setTimeout(async () => {
+    if (cur !== s || src !== 'karaoke' || cur.data.video !== vid) return;
+    try {
+      const r = await xf(API + `/api/warp/${encodeURIComponent(s.id)}?video=${vid}`);
+      if (r.status === 200) { if (setWarp(await r.json(), s)) toast('✨ Текст точно подогнан под эту версию'); return; }
+    } catch {}
+    pollWarp(s, vid);
+  }, 8000);
+}
 
 function parseLRC(txt) {     // fallback when syllable timing is not ready: spread each line evenly
   const out = [];
@@ -406,7 +433,7 @@ function pollWords(s) {
 }
 function tick() {
   if (!cur) return;
-  if (lines.length && cur.data) renderLyrics(AU.currentTime - offset);
+  if (lines.length && cur.data) renderLyrics(lyrT());
   $('tcur').textContent = fmt(AU.currentTime);
   $('pg').style.width = (AU.duration ? AU.currentTime / AU.duration * 100 : 0) + '%';
   try { if (AU.buffered.length) $('bf').style.width = AU.buffered.end(AU.buffered.length - 1) / AU.duration * 100 + '%'; } catch {}
@@ -426,7 +453,7 @@ async function openSong(id) {
     extra[s.id] = {id: s.id, artist: s.artist, title: s.title, duration: s.duration, lrclib: s.lrclib, cover: s.cover}; store.set('sk_extra', extra);
   }
   recent = [s.id, ...recent.filter(x => x !== s.id)].slice(0, 40); store.set('sk_recent', recent);
-  cur = s; li = null; lines = []; offset = 0;
+  cur = s; li = null; lines = []; offset = 0; src = 'karaoke'; warp = null; clearTimeout(minusPoll); clearTimeout(warpPoll);
   AU.pause();
   $('stitle').textContent = s.title; $('sartist').textContent = s.artist;
   setBg($('sbg'), s.cover ? coverUrl(s.cover) : ''); setBg($('smini'), s.cover ? coverUrl(s.cover, 120) : '');
@@ -450,7 +477,12 @@ async function openSong(id) {
   }
   if (cur !== s) return;
   cur.data = d; offset = d.offset || 0; lines = d.words ? fromWords(d.words) : parseLRC(d.lrc);
+  if (d.warp) setWarp({...d.warp, nudge: d.warp_nudge}, s); else if (d.warp_pending && d.video) pollWarp(s, d.video);
   if (!d.words && d.words_pending) { pollWords(s); setTimeout(() => cur === s && toast('Точная синхронизация по слогам готовится — включится сама'), 4000); }
+  if ((d.orig || d.can_minus) && (d.source === 'minus' || !d.video)) {   // no karaoke upload / user prefers the vocal-removed original
+    renderVersions();
+    return useMinus(s);
+  }
   renderVersions(); $('oval').textContent = fmtOff();
   loading('Загружаю минус…', d.channel ? 'Версия: ' + d.channel : '');
   try { AU.src = await loadAudio(d.video, f => cur === s && loading('Загружаю минус… ' + Math.round(f * 100) + '%', d.channel ? 'Версия: ' + d.channel : '')); }
@@ -461,7 +493,7 @@ async function openSong(id) {
   showUI();
 }
 function closeStage() {
-  cur = null; AU.pause(); AU.removeAttribute('src'); AU.load(); cancelAnimationFrame(raf);
+  cur = null; clearTimeout(minusPoll); AU.pause(); AU.removeAttribute('src'); AU.load(); cancelAnimationFrame(raf);
   $('stage').classList.remove('on'); if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   if (view === 'home') viewHome();
 }
@@ -479,16 +511,49 @@ const setFont = v => { fontScale = Math.max(.6, Math.min(1.8, Math.round(v * 10)
 $('fminus').onclick = () => setFont(fontScale - .1); $('fplus').onclick = () => setFont(fontScale + .1); setFont(fontScale);
 const fmtOff = () => (offset >= 0 ? '+' : '−') + Math.abs(offset).toFixed(2).replace('.', ',') + ' с';
 let offT = null;
-const nudge = d => { if (!cur) return; offset = Math.round((offset + d) * 100) / 100; li = null; $('oval').textContent = fmtOff(); clearTimeout(offT); const id = cur.id, o = offset; offT = setTimeout(() => xf(API + `/api/offset?id=${encodeURIComponent(id)}&offset=${o}`), 800); };
-$('ominus').onclick = () => nudge(-.25); $('oplus').onclick = () => nudge(.25);
+const nudge = d => { if (!cur) return; offset = Math.round((offset + d) * 100) / 100; li = null; $('oval').textContent = fmtOff(); clearTimeout(offT); const id = cur.id, o = offset, sr = src === 'karaoke' && warp ? 'warp' : src, v = cur.data.video; offT = setTimeout(() => xf(API + `/api/offset?id=${encodeURIComponent(id)}&offset=${o}&src=${sr}&video=${v}`), 800); };
+$('ominus').onclick = () => nudge(-.25); $('oplus').onclick = () => nudge(.25); $('ominus1').onclick = () => nudge(-1); $('oplus1').onclick = () => nudge(1);
+// ---- vocal-removed original (Demucs on the home PC)
+const minusLabel = m => !m ? '' : m.ready ? 'готов' : m.busy ? 'убираю голос…' : m.queue ? `в очереди: ${m.queue}` : m.error ? 'не получилось, нажми ещё раз' : 'нажми — сделаю за ~1 мин';
+async function useMinus(s) {
+  src = 'minus'; warp = null; clearTimeout(warpPoll); offset = cur.data.minus_offset || 0; li = null; $('oval').textContent = fmtOff();
+  const id = encodeURIComponent(s.id);
+  xf(API + `/api/source?id=${id}&src=minus`).catch(() => {});
+  let m = cur.data.minus || {}, t0 = Date.now();
+  if (!m.ready) m = await xf(API + `/api/minus/${id}?make=1`).then(r => r.json()).catch(() => m);
+  while (cur === s && src === 'minus' && !m.ready) {
+    cur.data.minus = m; renderVersions();
+    if (m.error) { loading('Не получилось убрать голос', 'Выбери караоке-версию в настройках ⚙ или попробуй ещё раз', false); return; }
+    const sec = Math.round((Date.now() - t0) / 1000);
+    loading('Убираю голос из оригинала…', (m.queue ? `Перед этой песней в очереди: ${m.queue}. ` : '') + `Обычно около минуты · прошло ${sec} с`);
+    await new Promise(r => { minusPoll = setTimeout(r, 4000); });
+    if (cur !== s || src !== 'minus') return;
+    m = await xf(API + `/api/minus/${id}`).then(r => r.json()).catch(() => m);
+    if (!m.ready && !m.busy && !m.queue && !m.error) m = await xf(API + `/api/minus/${id}?make=1`).then(r => r.json()).catch(() => m);
+  }
+  if (cur !== s || src !== 'minus') return;
+  cur.data.minus = m; renderVersions();
+  loading('Загружаю минус…', 'Оригинал без вокала');
+  try { AU.src = await loadAudio(`/minus/${id}.m4a`, f => cur === s && loading('Загружаю минус… ' + Math.round(f * 100) + '%', 'Оригинал без вокала')); }
+  catch { if (cur === s) loading('Не удалось загрузить минус', 'Попробуй ещё раз', false); return; }
+  if (cur !== s || src !== 'minus') return;
+  wantPlay = true;
+  AU.play().catch(() => { wantPlay = false; $('sload').classList.remove('on'); toast('Нажми ▶, чтобы начать'); });
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
+  showUI();
+}
 function renderVersions() {
   const d = cur.data, list = d.candidates || [];
-  $('vers').innerHTML = list.map(c => `<button data-v="${esc(c.id)}" class="${c.id === d.video ? 'on' : ''}">${esc(c.title)}<br><span style="color:var(--dim2)">${esc(c.channel)}</span></button>`).join('') || '<div style="color:var(--dim)">Других версий нет</div>';
+  const mb = (d.orig || d.can_minus) ? `<button data-src="minus" class="${src === 'minus' ? 'on' : ''}">🎙 Оригинал без вокала (ИИ)<br><span style="color:var(--dim2)">${esc(minusLabel(d.minus))}</span></button>` : '';
+  $('vers').innerHTML = mb + (list.map(c => `<button data-v="${esc(c.id)}" class="${src === 'karaoke' && c.id === d.video ? 'on' : ''}">${esc(c.title)}<br><span style="color:var(--dim2)">${esc(c.channel)}</span></button>`).join('') || '<div style="color:var(--dim)">Караоке-версий не нашлось</div>');
 }
 $('vers').onclick = async e => {
   const b = e.target.closest('button'); if (!b || !cur || !cur.data) return;
+  if (b.dataset.src === 'minus') { if (src !== 'minus' || !(cur.data.minus || {}).ready) { $('panel').classList.remove('on'); AU.pause(); useMinus(cur); } return; }
+  src = 'karaoke'; clearTimeout(minusPoll);
   const r = await xf(API + `/api/pick?id=${encodeURIComponent(cur.id)}&video=${b.dataset.v}`).then(r => r.json()).catch(() => ({}));
-  cur.data.video = b.dataset.v; offset = r.offset || 0; $('oval').textContent = fmtOff(); renderVersions(); li = null;
+  cur.data.video = b.dataset.v; offset = r.offset || 0; warp = null; $('oval').textContent = fmtOff(); renderVersions(); li = null;
+  { const s = cur, vid = b.dataset.v; xf(API + `/api/warp/${encodeURIComponent(s.id)}?video=${vid}`).then(async r => { if (r.status === 200) setWarp(await r.json(), s); else pollWarp(s, vid); }).catch(() => pollWarp(s, vid)); }
   loading('Загружаю другую версию…', 'Если текст разойдётся — подвинь синхронизацию.');
   try { AU.src = await loadAudio(b.dataset.v, f => loading('Загружаю другую версию… ' + Math.round(f * 100) + '%')); } catch { loading('Не удалось загрузить минус', '', false); return; }
   wantPlay = true; AU.play().catch(() => {});
@@ -526,6 +591,348 @@ document.addEventListener('keydown', e => {
   }
   if (location.hash) history.replaceState(null, '', location.pathname);
   go('home');
+})();
+</script>
+<script>
+/* ================= Solo Karaoke: stage themes + mood particles =================
+   Themes: animated background of the player (cover, vinyl, karaoke bar, neon, aurora, sunset).
+   Moods:  particles that match the song (hearts, fire+lightning, rain, confetti, stars, ...).
+   Mood comes from catalog `mood` (mirror/moods.json) or is guessed from title + lyrics. */
+(() => {
+const ST = document.getElementById('stage');
+const bgc = document.createElement('canvas'); bgc.id = 'fxbg';
+const fxc = document.createElement('canvas'); fxc.id = 'fx';
+ST.insertBefore(bgc, document.querySelector('#stage .glow'));
+document.querySelector('#stage .glow').after(fxc);
+const css = document.createElement('style');
+css.textContent = `
+#fxbg,#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#fxbg{z-index:0;opacity:0;transition:opacity .8s}
+#stage[data-theme]:not([data-theme=cover]) #fxbg{opacity:1}
+#stage[data-theme]:not([data-theme=cover]) .sbg,#stage[data-theme]:not([data-theme=cover]) .blob{opacity:0!important;transition:opacity .8s}
+#fx{z-index:3}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.chips button{padding:9px 12px;border-radius:12px;background:#ffffff12;font-weight:700;font-size:14px}
+.chips button.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}
+#stage[data-theme=vinyl] .ln.cur .w::after{text-shadow:0 0 16px #f0b04acc,0 0 3px #fff8;color:#ffe9c2}
+#stage[data-theme=neon] .ln{text-transform:uppercase;letter-spacing:.02em}
+#stage[data-theme=neon] .ln.cur .w::after{color:#eafcff;text-shadow:0 0 14px #3df5ff,0 0 30px #ff2bd6}
+#stage[data-theme=bar] .ln.cur .w::after{color:#fff7d6;text-shadow:0 0 16px #ffd166,0 0 30px #ff3d7f88}
+#stage[data-theme=aurora] .ln.cur .w::after{color:#effcf8;text-shadow:0 0 16px #7af0c4,0 0 30px #5aa8ff88}
+#stage[data-theme=sunset] .ln.cur .w::after{color:#fff4e0;text-shadow:0 0 16px #ff8a3d,0 0 30px #ff5d73aa}`;
+document.head.appendChild(css);
+
+const THEMES = [['cover', 'Обложка'], ['vinyl', 'Винил'], ['bar', 'Караоке-бар'], ['neon', 'Неон'], ['aurora', 'Сияние'], ['sunset', 'Закат']];
+const MOODS = [['auto', 'Авто'], ['love', '💗 Любовь'], ['rock', '🔥 Рок'], ['sad', '🌧 Грусть'], ['party', '🎉 Вечеринка'],
+  ['dreamy', '✨ Мечта'], ['summer', '🌊 Лето'], ['autumn', '🍂 Осень'], ['winter', '❄ Зима'], ['epic', '⚔ Эпик'], ['off', 'Выкл']];
+const get = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const put = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+let theme = get('sk_theme', 'cover'), moodPref = get('sk_mood', 'auto');
+
+// ---- settings panel
+const panel = document.getElementById('panel');
+const sec = (title, id) => { const h = document.createElement('h3'); h.textContent = title; const d = document.createElement('div'); d.className = 'chips'; d.id = id; panel.prepend(d); panel.prepend(h); return d; };
+const moodBox = sec('Эффекты на экране', 'fxmoods'), themeBox = sec('Оформление', 'fxthemes');
+function chips(box, list, val, set) {
+  box.replaceChildren(...list.map(([id, name]) => { const b = document.createElement('button'); b.textContent = name; b.className = id === val() ? 'on' : '';
+    b.onclick = e => { e.stopPropagation(); set(id); chips(box, list, val, set); }; return b; }));
+}
+const moodName = id => (MOODS.find(m => m[0] === id) || ['', ''])[1];
+function renderChips() {
+  chips(themeBox, THEMES, () => theme, v => { theme = v; put('sk_theme', v); ST.dataset.theme = v; });
+  const list = MOODS.map(([id, n]) => id === 'auto' && curMood ? [id, `Авто · ${moodName(curMood)}`] : [id, n]);
+  chips(moodBox, list, () => moodPref, v => { moodPref = v; put('sk_mood', v); parts.length = 0; });
+}
+ST.dataset.theme = theme;
+
+// ---- mood of the current song
+const KW = [
+  ['winter', /снег|зим|мороз|метел|вьюг|снеж|winter|snow|frozen|december|декабр|новый год|christmas/i],
+  ['autumn', /осен|листопад|autumn|fall(ing)? leaves|сентябр|октябр|ноябр/i],
+  ['sad', /плач|слез|слёз|дожд|прощ|расста|одиноч|разлук|больно|ушла|ушел|ушёл|не вернуть|tears|cry|crying|rain|goodbye|lonely|alone|broken|miss you|без тебя|грус/i],
+  ['rock', /огонь|пламя|гроз|молни|ад |crazy|fire|burn|highway|rock|hell|scream|kill|война|бунт/i],
+  ['epic', /войн|бой|солдат|звезд[аы] по|кукушк|победа|герой|комбат|полк|флаг|battle|war|hero|kingdom|empire|countdown/i],
+  ['love', /любл|любов|люби|сердц|поцел|нежн|родн|невест|love|heart|kiss|darling|baby|forever|my soul|твои глаза|обним/i],
+  ['summer', /лет[оа]|море|солнц|пляж|волн|остров|summer|sun|sea|beach|ocean|island|africa|tropic/i],
+  ['dreamy', /сон |сны|мечт|звезд|небо|ночь|луна|космос|dream|star|sky|night|moon|space|heaven|fly/i],
+  ['party', /танц|дискотек|клуб|вечерин|пой|dance|party|club|disco|tonight|move|shake|groove|fun/i],
+];
+function guessMood(s, lrc) {
+  const title = `${s.title || ''} ${s.artist || ''}`, text = (lrc || '').replace(/\[[^\]]*\]/g, ' ');
+  let best = null, bestScore = 0;
+  for (const [m, re] of KW) {
+    const g = new RegExp(re.source, 'gi');
+    const score = ((title.match(g) || []).length * 4) + (text.match(g) || []).length;
+    if (score > bestScore) { best = m; bestScore = score; }
+  }
+  return bestScore >= 2 ? best : 'dreamy';
+}
+let curMood = null, lastSong = null, lastData = null;
+function updateMood() {
+  if (typeof cur === 'undefined' || !cur) return;
+  if (cur === lastSong && cur.data === lastData) return;
+  lastSong = cur; lastData = cur.data;
+  const catMood = (typeof SONGS !== 'undefined' && SONGS[cur.id] && SONGS[cur.id].mood) || cur.mood || (cur.data && cur.data.meta && cur.data.meta.mood);
+  curMood = catMood || guessMood(cur, cur.data && cur.data.lrc);
+  parts.length = 0; renderChips();
+}
+const activeMood = () => moodPref === 'auto' ? curMood : moodPref;
+
+// ---- canvas helpers
+let W = 0, H = 0, BW = 0, BH = 0;
+const bx = bgc.getContext('2d'), fx = fxc.getContext('2d');
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function resize() {
+  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+  W = Math.ceil(innerWidth * dpr); H = Math.ceil(innerHeight * dpr);
+  if (fxc.width !== W || fxc.height !== H) { fxc.width = W; fxc.height = H; }
+  const sc = theme === 'vinyl' || theme === 'bar' ? 2 : 3;
+  BW = Math.ceil(innerWidth / sc); BH = Math.ceil(innerHeight / sc);
+  if (bgc.width !== BW || bgc.height !== BH) { bgc.width = BW; bgc.height = BH; }
+}
+let coverImg = null, coverSrc = '';
+function trackCover() {
+  const u = (typeof cur !== 'undefined' && cur && cur.cover && typeof coverUrl === 'function') ? coverUrl(cur.cover, 400) : '';
+  if (u === coverSrc) return;
+  coverSrc = u; coverImg = null;
+  if (!u) return;
+  const im = new Image(); im.onload = () => { if (coverSrc === u) coverImg = im; }; im.src = u;
+}
+const R = (a, b) => a + Math.random() * (b - a);
+let energy = 0, spin = 0, last = 0, flash = 0, nextBolt = 0, bolt = null;
+
+// ---- theme backgrounds (drawn small, scaled up by CSS)
+const stars = Array.from({length: 90}, () => [Math.random(), Math.random() * .75, Math.random()]);
+function bgVinyl(w, h, t) {
+  let g = bx.createRadialGradient(w * .3, h * .2, 0, w * .3, h * .2, Math.max(w, h)); g.addColorStop(0, '#3a2717'); g.addColorStop(1, '#120c08'); bx.fillStyle = g; bx.fillRect(0, 0, w, h);
+  const Rr = Math.min(w, h) * .62, x = w * .9, y = h * .92;
+  bx.save(); bx.translate(x, y); bx.rotate(spin);
+  bx.beginPath(); bx.arc(0, 0, Rr, 0, Math.PI * 2); bx.fillStyle = '#0b0907'; bx.fill();
+  for (let r = Rr * .36; r < Rr; r += Rr * .018) { bx.beginPath(); bx.arc(0, 0, r, 0, Math.PI * 2); bx.strokeStyle = `rgba(255,240,220,${.025 + (r / Rr) * .03})`; bx.lineWidth = 1; bx.stroke(); }
+  g = bx.createLinearGradient(-Rr, -Rr, Rr, Rr); g.addColorStop(.35, 'rgba(255,255,255,0)'); g.addColorStop(.5, `rgba(255,235,210,${.07 + energy * .08})`); g.addColorStop(.65, 'rgba(255,255,255,0)');
+  bx.fillStyle = g; bx.beginPath(); bx.arc(0, 0, Rr, 0, Math.PI * 2); bx.fill();
+  const L = Rr * .33; bx.beginPath(); bx.arc(0, 0, L, 0, Math.PI * 2); bx.save(); bx.clip();
+  if (coverImg) bx.drawImage(coverImg, -L, -L, L * 2, L * 2); else { bx.fillStyle = '#b8562e'; bx.fillRect(-L, -L, L * 2, L * 2); }
+  bx.restore(); bx.beginPath(); bx.arc(0, 0, Rr * .025, 0, Math.PI * 2); bx.fillStyle = '#120c08'; bx.fill(); bx.restore();
+  // tonearm
+  bx.strokeStyle = '#c9b79a'; bx.lineWidth = Math.max(2, w * .006); bx.lineCap = 'round';
+  bx.beginPath(); bx.moveTo(w * .99, h * .3); bx.lineTo(w * .95, h * .62); bx.lineTo(w * .86, h * .74); bx.stroke();
+  g = bx.createRadialGradient(w * .25, h * .3, 0, w * .25, h * .3, w * .6); g.addColorStop(0, `rgba(240,176,74,${.1 + energy * .12})`); g.addColorStop(1, 'rgba(0,0,0,0)'); bx.fillStyle = g; bx.fillRect(0, 0, w, h);
+}
+function bgBar(w, h, t) {  // karaoke bar: dark stage, sweeping spotlights, disco ball sparkles
+  let g = bx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#0c0612'); g.addColorStop(1, '#1d0a1c'); bx.fillStyle = g; bx.fillRect(0, 0, w, h);
+  // stage floor
+  g = bx.createLinearGradient(0, h * .78, 0, h); g.addColorStop(0, '#2a0f26'); g.addColorStop(1, '#090409'); bx.fillStyle = g; bx.fillRect(0, h * .78, w, h * .22);
+  bx.globalCompositeOperation = 'lighter';
+  const cols = ['255,61,127', '255,209,102', '139,92,255', '61,220,255'];
+  for (let i = 0; i < 4; i++) {
+    const sx = w * (.12 + i * .25), ang = Math.sin(t * .0004 * (1 + i * .3) + i * 1.7) * .55, len = h * 1.15, spread = .16;
+    bx.save(); bx.translate(sx, -h * .02); bx.rotate(ang);
+    g = bx.createLinearGradient(0, 0, 0, len); g.addColorStop(0, `rgba(${cols[i]},${.32 + energy * .25})`); g.addColorStop(1, `rgba(${cols[i]},0)`);
+    bx.fillStyle = g; bx.beginPath(); bx.moveTo(-3, 0); bx.lineTo(3, 0); bx.lineTo(len * spread, len); bx.lineTo(-len * spread, len); bx.closePath(); bx.fill(); bx.restore();
+    // pool of light on the floor
+    const px = sx + Math.tan(ang) * h * .85;
+    g = bx.createRadialGradient(px, h * .86, 0, px, h * .86, w * .14); g.addColorStop(0, `rgba(${cols[i]},.28)`); g.addColorStop(1, `rgba(${cols[i]},0)`);
+    bx.fillStyle = g; bx.fillRect(0, h * .7, w, h * .3);
+  }
+  // disco ball + its reflections
+  const dx = w * .5, dy = h * .1, dr = Math.min(w, h) * .055;
+  g = bx.createRadialGradient(dx - dr * .3, dy - dr * .3, 0, dx, dy, dr); g.addColorStop(0, '#fff'); g.addColorStop(1, '#6b6b7a'); bx.fillStyle = g; bx.beginPath(); bx.arc(dx, dy, dr, 0, Math.PI * 2); bx.fill();
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.39996 + t * .00025, rr = (i * 37 % 100) / 100;
+    const x = w / 2 + Math.cos(a) * w * .5 * rr, y = h * .45 + Math.sin(a * 1.3) * h * .4 * rr;
+    const tw = .25 + .75 * Math.abs(Math.sin(t * .003 + i));
+    bx.fillStyle = `rgba(255,255,255,${.35 * tw})`; bx.fillRect(x, y, 2, 2);
+  }
+  bx.globalCompositeOperation = 'source-over';
+}
+function bgNeon(w, h, t) {
+  const hz = h * .58, a = '61,245,255', b = '255,43,214';
+  let g = bx.createLinearGradient(0, 0, 0, hz); g.addColorStop(0, '#05040b'); g.addColorStop(1, `rgba(${b},.22)`); bx.fillStyle = g; bx.fillRect(0, 0, w, hz);
+  const sr = Math.min(w, h) * .22 * (1 + energy * .12), sx = w * .68, sy = hz - sr * .15;
+  g = bx.createLinearGradient(0, sy - sr, 0, sy + sr); g.addColorStop(0, `rgb(255,201,77)`); g.addColorStop(1, `rgb(${b})`);
+  bx.save(); bx.beginPath(); bx.arc(sx, sy, sr, 0, Math.PI * 2); bx.clip(); bx.fillStyle = g; bx.fillRect(sx - sr, sy - sr, sr * 2, sr * 2);
+  bx.fillStyle = '#05040b'; for (let i = 0; i < 7; i++) bx.fillRect(sx - sr, sy + sr * (.1 + i * .13), sr * 2, 1 + i * 1.1); bx.restore();
+  bx.fillStyle = '#05040b'; bx.fillRect(0, hz, w, h - hz);
+  bx.strokeStyle = `rgba(${b},${.55 + energy * .4})`; bx.lineWidth = 1;
+  const sp = still ? 0 : (t * .00025 * (1 + energy * 2)) % 1;
+  for (let i = 0; i < 14; i++) { const z = (i + sp) / 14, y = hz + (h - hz) * z * z; bx.globalAlpha = z; bx.beginPath(); bx.moveTo(0, y); bx.lineTo(w, y); bx.stroke(); }
+  bx.globalAlpha = 1;
+  for (let i = -12; i <= 12; i++) { bx.beginPath(); bx.moveTo(w / 2 + i * w * .02, hz); bx.lineTo(w / 2 + i * w * .16, h); bx.stroke(); }
+  g = bx.createLinearGradient(0, hz - 6, 0, hz + 10); g.addColorStop(0, `rgba(${a},0)`); g.addColorStop(.5, `rgba(${a},.7)`); g.addColorStop(1, `rgba(${a},0)`); bx.fillStyle = g; bx.fillRect(0, hz - 6, w, 16);
+}
+function bgAurora(w, h, t) {
+  bx.fillStyle = '#030a12'; bx.fillRect(0, 0, w, h);
+  for (const [sx, sy, tw] of stars) { const a = .25 + .5 * Math.abs(Math.sin(t * .001 * tw + sx * 9)); bx.fillStyle = `rgba(255,255,255,${a})`; bx.fillRect(sx * w, sy * h, 1, 1); }
+  bx.globalCompositeOperation = 'lighter';
+  ['122,240,196', '90,168,255', '193,140,255'].forEach((c, k) => {
+    const tt = still ? 0 : t * .00018, base = h * (.28 + k * .12), amp = h * (.08 + energy * .06);
+    for (let x = 0; x <= w; x += 3) {
+      const y = base + Math.sin(x / w * 5 + tt * (3 + k) + k * 2) * amp + Math.sin(x / w * 13 + tt * 5) * amp * .3;
+      const len = h * (.22 + .1 * Math.sin(x / w * 7 + tt * 4 + k) + energy * .2), g = bx.createLinearGradient(0, y - len, 0, y);
+      g.addColorStop(0, `rgba(${c},0)`); g.addColorStop(.8, `rgba(${c},${.12 + energy * .12})`); g.addColorStop(1, `rgba(${c},0)`); bx.fillStyle = g; bx.fillRect(x, y - len, 3, len);
+    }
+  });
+  bx.globalCompositeOperation = 'source-over';
+}
+function bgSunset(w, h, t) {
+  let g = bx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#2a1530'); g.addColorStop(.55, '#8a2f4a'); g.addColorStop(1, '#ff8a3d'); bx.fillStyle = g; bx.fillRect(0, 0, w, h);
+  bx.globalCompositeOperation = 'lighter';
+  [[.2, .25, .42, .00011, 0, '255,201,77'], [.8, .3, .38, .00013, 2, '255,93,115'], [.55, .85, .45, .00009, 4, '52,209,191'], [.1, .9, .3, .00015, 1, '255,120,60']].forEach(([px, py, pr, ps, pp, c]) => {
+    const tt = still ? 0 : t * ps, x = w * (px + .12 * Math.sin(tt * 6 + pp)), y = h * (py + .1 * Math.cos(tt * 5 + pp)), r = Math.max(w, h) * pr * (1 + energy * .5);
+    const gg = bx.createRadialGradient(x, y, 0, x, y, r); gg.addColorStop(0, `rgba(${c},${.22 + energy * .2})`); gg.addColorStop(1, `rgba(${c},0)`); bx.fillStyle = gg; bx.fillRect(0, 0, w, h);
+  });
+  bx.globalCompositeOperation = 'source-over';
+}
+const BG = {vinyl: bgVinyl, bar: bgBar, neon: bgNeon, aurora: bgAurora, sunset: bgSunset};
+
+// ---- particles
+const parts = [];
+const CAP = {love: 22, rock: 70, sad: 140, party: 90, dreamy: 70, summer: 40, autumn: 26, winter: 110, epic: 60};
+function spawn(m) {
+  const s = Math.min(W, H) / 900;
+  switch (m) {
+    case 'love': return {k: 'heart', x: R(0, W), y: H + 40, vx: R(-.15, .15), vy: R(-1.1, -.5) * s * 1.6, size: R(14, 34) * s, ph: R(0, 6), col: ['#ff3d7f', '#ff6fa3', '#ff2b55', '#ffb3cf'][Math.random() * 4 | 0], a: R(.45, .9)};
+    case 'rock': return {k: 'ember', x: R(0, W), y: H + 10, vx: R(-.6, .6), vy: R(-3.6, -1.4) * s, size: R(2.5, 7) * s, ph: R(0, 6), life: R(.6, 1), hue: R(15, 45)};
+    case 'epic': return {k: 'spark', x: R(0, W), y: H + 10, vx: R(-.3, .3), vy: R(-1.6, -.6) * s, size: R(1.2, 3.2) * s, ph: R(0, 6), life: 1};
+    case 'sad': return {k: 'rain', x: R(-W * .1, W * 1.1), y: R(-H * .3, -10), vx: -1.4 * s, vy: R(14, 22) * s, len: R(14, 30) * s, a: R(.18, .45)};
+    case 'party': return {k: 'conf', x: R(0, W), y: R(-H * .2, -10), vx: R(-.8, .8), vy: R(1.2, 3) * s, size: R(6, 12) * s, rot: R(0, 6), vr: R(-.15, .15), ph: R(0, 6), col: ['#ff3d7f', '#ffd166', '#06d6a0', '#3da5ff', '#8b5cff', '#fff'][Math.random() * 6 | 0]};
+    case 'dreamy': return Math.random() < .55
+      ? {k: 'star', x: R(0, W), y: R(0, H), size: R(1, 2.6) * s * 1.4, ph: R(0, 6), tw: R(.6, 2), life: R(.5, 1)}
+      : {k: 'fly', x: R(0, W), y: R(H * .2, H), vx: R(-.3, .3), vy: R(-.35, .1), size: R(2, 4.5) * s, ph: R(0, 6), life: 1};
+    case 'summer': return {k: 'bubble', x: R(0, W), y: H + 30, vx: 0, vy: R(-1.4, -.5) * s * 1.4, size: R(8, 28) * s, ph: R(0, 6)};
+    case 'autumn': return {k: 'leaf', x: R(0, W), y: R(-H * .2, -20), vx: R(-.5, .5), vy: R(.8, 1.8) * s, size: R(12, 22) * s, rot: R(0, 6), vr: R(-.04, .04), ph: R(0, 6), col: ['#e2711d', '#ff9f1c', '#c1440e', '#ffbf69', '#9c2c13'][Math.random() * 5 | 0]};
+    case 'winter': return {k: 'snow', x: R(0, W), y: R(-H * .2, -5), vx: R(-.4, .4), vy: R(.6, 1.8) * s, size: R(1.5, 4.5) * s, ph: R(0, 6)};
+  }
+}
+function heart(x, y, r) {
+  fx.beginPath(); fx.moveTo(x, y + r * .35);
+  fx.bezierCurveTo(x - r * 1.1, y - r * .45, x - r * .5, y - r * 1.15, x, y - r * .5);
+  fx.bezierCurveTo(x + r * .5, y - r * 1.15, x + r * 1.1, y - r * .45, x, y + r * .35); fx.fill();
+}
+function drawParticles(m, dt, t, playing) {
+  const cap = (CAP[m] || 0) * (playing ? 1 : .35) * (W * H > 2.5e6 ? 1 : .8);
+  const rate = playing ? 1 : .3;
+  if (parts.length < cap && Math.random() < .6 * rate + energy) for (let i = 0; i < (m === 'sad' || m === 'winter' ? 3 : m === 'rock' ? 2 : 1); i++) parts.push(spawn(m));
+  const sp = dt * 60 * (playing ? 1 + energy * .6 : .5);
+  fx.save();
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (!p) { parts.splice(i, 1); continue; }
+    switch (p.k) {
+      case 'heart': {
+        p.y += p.vy * sp; p.x += (p.vx + Math.sin(t * .0015 + p.ph) * .6) * sp;
+        const pulse = 1 + .12 * Math.sin(t * .006 + p.ph) + energy * .15, fade = Math.min(1, (p.y) / (H * .25));
+        fx.globalAlpha = p.a * Math.max(0, fade); fx.fillStyle = p.col; fx.shadowColor = p.col; fx.shadowBlur = 18;
+        heart(p.x, p.y, p.size * pulse); fx.shadowBlur = 0;
+        if (p.y < -60) parts.splice(i, 1); break; }
+      case 'ember': case 'spark': {
+        p.y += p.vy * sp; p.x += (p.vx + Math.sin(t * .003 + p.ph) * .5) * sp; p.life -= .004 * sp;
+        const rr = p.size * (.6 + p.life * .6);
+        if (p.k === 'ember') { fx.fillStyle = `hsla(${p.hue},100%,${55 + p.life * 20}%,${p.life})`; fx.shadowColor = `hsl(${p.hue},100%,55%)`; }
+        else { fx.fillStyle = `rgba(255,214,120,${p.life})`; fx.shadowColor = '#ffcf6b'; }
+        fx.globalAlpha = 1; fx.shadowBlur = 12; fx.beginPath(); fx.arc(p.x, p.y, rr, 0, Math.PI * 2); fx.fill(); fx.shadowBlur = 0;
+        if (p.life <= 0 || p.y < -20) parts.splice(i, 1); break; }
+      case 'rain': {
+        p.x += p.vx * sp; p.y += p.vy * sp;
+        fx.globalAlpha = p.a; fx.strokeStyle = '#bcd7ff'; fx.lineWidth = Math.max(1, W / 1400);
+        fx.beginPath(); fx.moveTo(p.x, p.y); fx.lineTo(p.x + p.vx * p.len / p.vy * 2, p.y - p.len); fx.stroke();
+        if (p.y > H - R(0, H * .15)) { parts.splice(i, 1); if (Math.random() < .25) parts.push({k: 'splash', x: p.x, y: p.y, r: 1, life: 1}); }
+        break; }
+      case 'splash': {
+        p.r += 1.2 * sp; p.life -= .06 * sp; fx.globalAlpha = Math.max(0, p.life) * .5; fx.strokeStyle = '#d6e6ff'; fx.lineWidth = 1;
+        fx.beginPath(); fx.ellipse(p.x, p.y, p.r * 2, p.r * .6, 0, 0, Math.PI * 2); fx.stroke();
+        if (p.life <= 0) parts.splice(i, 1); break; }
+      case 'conf': {
+        p.y += p.vy * sp; p.x += (p.vx + Math.sin(t * .002 + p.ph) * 1.2) * sp; p.rot += p.vr * sp;
+        fx.globalAlpha = .9; fx.fillStyle = p.col; fx.save(); fx.translate(p.x, p.y); fx.rotate(p.rot);
+        fx.fillRect(-p.size / 2, -p.size / 4 * Math.abs(Math.cos(t * .005 + p.ph)) - 1, p.size, p.size / 2 * Math.abs(Math.cos(t * .005 + p.ph)) + 2); fx.restore();
+        if (p.y > H + 20) parts.splice(i, 1); break; }
+      case 'star': {
+        p.life -= .0015 * sp; const a = Math.max(0, Math.min(1, p.life * 3)) * (.35 + .65 * Math.abs(Math.sin(t * .002 * p.tw + p.ph)));
+        fx.globalAlpha = a; fx.fillStyle = '#fff'; fx.shadowColor = '#cfe3ff'; fx.shadowBlur = 10;
+        fx.beginPath(); fx.arc(p.x, p.y, p.size, 0, Math.PI * 2); fx.fill();
+        fx.fillRect(p.x - p.size * 3, p.y - .5, p.size * 6, 1); fx.fillRect(p.x - .5, p.y - p.size * 3, 1, p.size * 6); fx.shadowBlur = 0;
+        if (p.life <= 0) parts.splice(i, 1); break; }
+      case 'fly': {
+        p.x += (p.vx + Math.sin(t * .0009 + p.ph) * .5) * sp; p.y += (p.vy + Math.cos(t * .0011 + p.ph) * .4) * sp; p.life -= .002 * sp;
+        fx.globalAlpha = Math.max(0, Math.min(1, p.life * 2)) * (.4 + .6 * Math.abs(Math.sin(t * .003 + p.ph)));
+        fx.fillStyle = '#ffe9a8'; fx.shadowColor = '#ffd166'; fx.shadowBlur = 16; fx.beginPath(); fx.arc(p.x, p.y, p.size, 0, Math.PI * 2); fx.fill(); fx.shadowBlur = 0;
+        if (p.life <= 0) parts.splice(i, 1); break; }
+      case 'bubble': {
+        p.y += p.vy * sp; p.x += Math.sin(t * .002 + p.ph) * .8 * sp;
+        fx.globalAlpha = .55; fx.strokeStyle = '#bff3ff'; fx.lineWidth = Math.max(1, p.size / 12);
+        fx.beginPath(); fx.arc(p.x, p.y, p.size, 0, Math.PI * 2); fx.stroke();
+        fx.globalAlpha = .5; fx.fillStyle = '#fff'; fx.beginPath(); fx.arc(p.x - p.size * .35, p.y - p.size * .35, p.size * .18, 0, Math.PI * 2); fx.fill();
+        if (p.y < -40) parts.splice(i, 1); break; }
+      case 'leaf': {
+        p.y += p.vy * sp; p.x += (p.vx + Math.sin(t * .0012 + p.ph) * 1.4) * sp; p.rot += (p.vr + Math.sin(t * .002 + p.ph) * .02) * sp;
+        fx.globalAlpha = .85; fx.fillStyle = p.col; fx.save(); fx.translate(p.x, p.y); fx.rotate(p.rot); fx.scale(1, .55 + .45 * Math.sin(t * .003 + p.ph));
+        fx.beginPath(); fx.moveTo(0, -p.size); fx.quadraticCurveTo(p.size * .8, 0, 0, p.size); fx.quadraticCurveTo(-p.size * .8, 0, 0, -p.size); fx.fill();
+        fx.strokeStyle = 'rgba(80,30,10,.5)'; fx.lineWidth = 1; fx.beginPath(); fx.moveTo(0, -p.size); fx.lineTo(0, p.size); fx.stroke(); fx.restore();
+        if (p.y > H + 30) parts.splice(i, 1); break; }
+      case 'snow': {
+        p.y += p.vy * sp; p.x += (p.vx + Math.sin(t * .001 + p.ph) * .6) * sp;
+        fx.globalAlpha = .85; fx.fillStyle = '#fff'; fx.beginPath(); fx.arc(p.x, p.y, p.size, 0, Math.PI * 2); fx.fill();
+        if (p.y > H + 10) parts.splice(i, 1); break; }
+    }
+  }
+  fx.restore();
+  // mood overlays
+  if (m === 'rock' && playing && !still) {
+    if (t > nextBolt) { bolt = makeBolt(); flash = 1; nextBolt = t + R(2500, 7000) * (1 - energy * .5); }
+    if (flash > 0) {
+      fx.globalAlpha = flash * .18; fx.fillStyle = '#cfd8ff'; fx.fillRect(0, 0, W, H);
+      if (bolt) { fx.globalAlpha = flash; fx.strokeStyle = '#eef2ff'; fx.lineWidth = Math.max(2, W / 600); fx.shadowColor = '#8fa8ff'; fx.shadowBlur = 25;
+        fx.beginPath(); bolt.forEach(([x, y], k) => k ? fx.lineTo(x, y) : fx.moveTo(x, y)); fx.stroke(); fx.shadowBlur = 0; }
+      flash -= dt * 3.2;
+    }
+    const g = fx.createLinearGradient(0, H, 0, H * .7); g.addColorStop(0, `rgba(255,80,20,${.22 + energy * .2})`); g.addColorStop(1, 'rgba(255,80,20,0)');
+    fx.globalAlpha = 1; fx.fillStyle = g; fx.fillRect(0, H * .7, W, H * .3);
+  }
+  if (m === 'sad') { fx.globalAlpha = .12; fx.fillStyle = '#1b3150'; fx.fillRect(0, 0, W, H); }
+  if (m === 'epic') {
+    fx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+      const a = Math.sin(t * .00025 + i * 2.1) * .35, x = W * (.2 + i * .3);
+      fx.save(); fx.translate(x, H * 1.05); fx.rotate(a);
+      const g = fx.createLinearGradient(0, 0, 0, -H * 1.2); g.addColorStop(0, 'rgba(255,210,120,.13)'); g.addColorStop(1, 'rgba(255,210,120,0)');
+      fx.globalAlpha = 1; fx.fillStyle = g; fx.beginPath(); fx.moveTo(-W * .02, 0); fx.lineTo(W * .02, 0); fx.lineTo(W * .12, -H * 1.2); fx.lineTo(-W * .12, -H * 1.2); fx.fill(); fx.restore();
+    }
+    fx.globalCompositeOperation = 'source-over';
+  }
+  if (m === 'summer') {
+    fx.globalCompositeOperation = 'lighter';
+    const g = fx.createRadialGradient(W * .85, -H * .05, 0, W * .85, -H * .05, H * .9); g.addColorStop(0, `rgba(255,214,120,${.22 + energy * .15})`); g.addColorStop(1, 'rgba(255,214,120,0)');
+    fx.globalAlpha = 1; fx.fillStyle = g; fx.fillRect(0, 0, W, H); fx.globalCompositeOperation = 'source-over';
+  }
+  fx.globalAlpha = 1;
+}
+function makeBolt() {
+  let x = R(W * .1, W * .9), y = 0; const pts = [[x, y]];
+  while (y < H * R(.45, .8)) { x += R(-W * .04, W * .04); y += R(H * .03, H * .08); pts.push([x, y]); }
+  return pts;
+}
+
+// ---- main loop
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!ST.classList.contains('on')) { parts.length = 0; return; }
+  const dt = Math.min(.1, (now - last) / 1000 || 0); last = now;
+  const playing = typeof AU !== 'undefined' && !AU.paused && !AU.src.startsWith('data:');
+  // pseudo-energy: a soft pulse while singing (no Web Audio: cross-origin audio would go silent)
+  const target = playing ? .25 + .2 * Math.max(0, Math.sin(now * .0042)) * Math.max(0, Math.sin(now * .0011)) : 0;
+  energy += (target - energy) * .05;
+  if (playing && !still) spin += dt * Math.PI * 2 * .55;
+  updateMood(); trackCover(); resize();
+  const draw = BG[theme];
+  if (draw) draw(BW, BH, now);
+  fx.clearRect(0, 0, W, H);
+  const m = activeMood();
+  if (m && m !== 'off' && !still) drawParticles(m, dt, now, playing);
+}
+renderChips();
+requestAnimationFrame(loop);
 })();
 </script>
 </body>
