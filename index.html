@@ -79,9 +79,13 @@ main{padding:0 0 70px;position:relative;z-index:3;margin-top:-30px}
 .shead .tt b{display:block;font-size:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shead .tt span{color:#d9d0ef;font-size:15px}
 #lyr{position:absolute;inset:110px clamp(16px,5vw,90px) 150px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;z-index:4;gap:calc(14px*var(--lyr))}
-.ln{font-weight:800;line-height:1.15;max-width:100%;animation:lin .4s cubic-bezier(.2,.8,.2,1)}
+.ln{font-weight:800;line-height:1.15;max-width:100%;transition:opacity .3s}
+#lyr.adv{animation:adv .38s cubic-bezier(.2,.8,.2,1)}
+@keyframes adv{from{transform:translateY(calc(46px*var(--lyr)))}}
+.ln.next2.enter,.brk,.count{animation:lin .45s cubic-bezier(.2,.8,.2,1)}
 @keyframes lin{from{opacity:0;transform:translateY(18px)}}
-.ln.prev{font-size:calc(22px*var(--lyr));opacity:.28}
+.ln.prev{font-size:calc(22px*var(--lyr));opacity:.38}
+.ln.prev .w{color:#fff}
 .ln.cur{font-size:calc(clamp(34px,5.4vw,64px)*var(--lyr));text-shadow:0 4px 30px #0008}
 .ln.next{font-size:calc(clamp(24px,3.2vw,38px)*var(--lyr));opacity:.55}
 .ln.next2{font-size:calc(clamp(20px,2.6vw,30px)*var(--lyr));opacity:.3}
@@ -386,13 +390,38 @@ function parseLRC(txt) {     // fallback when syllable timing is not ready: spre
     let acc = 0;
     res.push({t: L.t, end, exact: false, words: ws.map(w => { const a = L.t + acc / total * span; acc += w.length + 1.5; return {syl: [{s: w, a, b: L.t + acc / total * span}]}; })});
   }
-  return res;
+  return tidyLines(res);
 }
 function fromWords(j) {      // syllable-accurate timing from the mirror (Demucs + forced alignment)
-  return (j.lines || []).filter(l => l.words && l.words.length).map(l => ({
+  const L = (j.lines || []).filter(l => l.words && l.words.length).map(l => ({
     t: l.t, end: l.e, exact: !l.fallback,
-    words: l.words.map(w => ({syl: (w.s && w.s.length ? w.s : [[w.w, w.t, w.e]]).map(x => ({s: x[0], a: x[1], b: x[2]}))}))
+    words: l.words.map(w => ({syl: (w.s && w.s.length ? w.s : [[w.w, w.t, w.e]]).map(x => ({s: x[0], a: +x[1], b: +x[2]}))}))
   }));
+  return tidyLines(L);
+}
+// Make the line flow clean: lines in order, syllables monotonic, and every line FINISHES filling
+// before the next one takes over (alignment often lets a line's tail overlap the next line by ~1 s,
+// which used to cut the line short and jump to the next one).
+function tidyLines(L) {
+  L.sort((a, b) => a.t - b.t);
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i], syl = l.words.flatMap(w => w.syl);
+    let last = l.t;
+    for (const x of syl) { x.a = Math.max(x.a, last); x.b = Math.max(x.b, x.a + 0.04); last = x.a; }
+    const n = L[i + 1];
+    if (n) {
+      const limit = n.t - 0.1;
+      const late = syl.filter(x => x.a > limit - 0.12);
+      if (late.length && limit > l.t) {   // syllables that start too late: squeeze them into the time left
+        const start = Math.max(l.t, Math.min(late[0].a, limit - 0.14 * late.length)), step = (limit - start) / late.length;
+        late.forEach((x, k) => { x.a = start + k * step; x.b = start + (k + 1) * step; });
+      }
+      for (const x of syl) if (x.b > limit) x.b = Math.max(x.a + 0.04, limit);
+    }
+    l.t = syl.length ? Math.min(l.t, syl[0].a) : l.t;
+    l.end = syl.length ? syl[syl.length - 1].b : l.end;
+  }
+  return L;
 }
 const lineHTML = (l, cls) => !l ? `<div class="ln ${cls}">&nbsp;</div>` :
   `<div class="ln ${cls}">${l.words.map(w => `<span class="wd">${w.syl.map(x => `<span class="w" data-t="${esc(x.s)}">${esc(x.s)}</span>`).join('')}</span>`).join(' ')}</div>`;
@@ -400,13 +429,17 @@ function renderLyrics(t) {
   let i = -1;
   for (let k = 0; k < lines.length; k++) { if (lines[k].t <= t + 0.05) i = k; else break; }
   const nextL = lines[i + 1];
-  const waiting = i < 0 || (t > lines[i].end + 0.8 && nextL && nextL.t - t > 3.5);
-  const key = i + (waiting ? 'w' : '');
+  // instrumental break: decided by the GAP length, so the screen doesn't flip back to the sung line
+  // 3.5 s before the next one (that looked like the old line lighting up again)
+  const waiting = i < 0 || (t > lines[i].end + 0.8 && nextL && nextL.t - lines[i].end > 4.3);
+  const key = waiting ? i + 'w' : i;
   if (key !== li) {
+    const adv = typeof li === 'number' && !waiting && i === li + 1;
     li = key;
     $('lyr').innerHTML = waiting
       ? (i >= 0 ? lineHTML(lines[i], 'prev') : '') + `<div class="brk">♪ ♪ ♪</div><div class="count" id="cnt"><i></i><i></i><i></i></div>` + lineHTML(nextL, 'next') + lineHTML(lines[i + 2], 'next2')
-      : lineHTML(lines[i - 1], 'prev') + lineHTML(lines[i], 'cur') + lineHTML(nextL, 'next') + lineHTML(lines[i + 2], 'next2');
+      : lineHTML(lines[i - 1], 'prev') + lineHTML(lines[i], 'cur') + lineHTML(nextL, 'next') + lineHTML(lines[i + 2], adv ? 'next2 enter' : 'next2');
+    const ly = $('lyr'); ly.classList.remove('adv'); if (adv) { void ly.offsetWidth; ly.classList.add('adv'); }
   }
   if (waiting) {
     const left = nextL ? nextL.t - t : 99, cnt = $('cnt');
