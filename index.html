@@ -38,6 +38,12 @@ img{display:block}
 .btn.ghost{background:#ffffff1a;box-shadow:none}
 main{padding:0 0 70px;position:relative;z-index:3;margin-top:-30px}
 .row{margin:22px 0 8px}
+.row h2 .all{float:right;font-size:15px;font-weight:650;color:var(--dim);padding:4px 10px;border-radius:10px;background:#ffffff10}
+.tags{display:flex;gap:10px;overflow-x:auto;padding:4px clamp(16px,3.4vw,56px) 6px;scrollbar-width:none;position:relative;z-index:3}
+.tags::-webkit-scrollbar{display:none}
+.tags button{flex:none;padding:10px 16px;border-radius:999px;background:#ffffff12;font-weight:700;font-size:15px;white-space:nowrap}
+.tags button small{color:var(--dim);font-weight:600;margin-left:6px}
+.card .mood{position:absolute;right:8px;top:8px;width:34px;height:34px;border-radius:50%;background:#0009;display:grid;place-items:center;font-size:16px}
 .row h2{margin:0 clamp(16px,3.4vw,56px) 12px;font-size:22px;font-weight:750}
 .row h2 small{color:var(--dim2);font-weight:500;font-size:15px;margin-left:8px}
 .strip{display:flex;gap:18px;overflow-x:auto;padding:6px clamp(16px,3.4vw,56px) 16px;scroll-snap-type:x proximity;scrollbar-width:none}
@@ -263,6 +269,8 @@ const coverUrl = (u, px) => u ? API + '/cover?u=' + encodeURIComponent(px ? u.re
 const norm = s => (s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 
+const MOOD_META = {love: ['💗', 'Про любовь'], rock: ['🔥', 'Рок и драйв'], sad: ['🌧', 'Грустные'], party: ['🎉', 'Вечеринка'],
+  dreamy: ['✨', 'Мечтательные'], summer: ['🌊', 'Летние'], autumn: ['🍂', 'Осенние'], winter: ['❄', 'Зимние'], epic: ['⚔', 'Эпичные']};
 let CAT = null, SONGS = {}, favs = store.get('sk_fav', []), recent = store.get('sk_recent', []), extra = store.get('sk_extra', {});
 let fontScale = store.get('sk_font', 1);
 
@@ -272,10 +280,12 @@ function cardHTML(s, i) {
   return `<button class="card fade" data-id="${esc(s.id)}" style="animation-delay:${Math.min(i, 10) * 35}ms">
     <div class="cv">${s.cover ? `<img alt="" ${needsHdr() ? `data-src="${coverUrl(s.cover, 400)}"` : `loading="lazy" src="${coverUrl(s.cover, 400)}"`} onload="this.classList.add('ok')" onerror="this.remove()">` :
       `<div class="gen" style="background:linear-gradient(140deg,hsl(${h} 70% 45%),hsl(${(h + 60) % 360} 70% 28%))">${esc(s.title)}<small>${esc(s.artist)}</small></div>`}
-      ${fav ? '<span class="fav">★</span>' : ''}<span class="play">▶</span></div>
+      ${fav ? '<span class="fav">★</span>' : ''}${s.mood && MOOD_META[s.mood] ? `<span class="mood" title="${MOOD_META[s.mood][1]}">${MOOD_META[s.mood][0]}</span>` : ''}<span class="play">▶</span></div>
     <div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></button>`;
 }
-const rowHTML = (title, list, sub) => list.length ? `<section class="row"><h2>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</h2><div class="strip">${list.map(cardHTML).join('')}</div></section>` : '';
+const ROW_MAX = 30;
+const rowHTML = (title, list, sub, key) => list.length ? `<section class="row"><h2>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}${key && list.length > ROW_MAX ? `<button class="all" data-all="${esc(key)}">Все ${list.length} →</button>` : ''}</h2><div class="strip">${list.slice(0, ROW_MAX).map(cardHTML).join('')}</div></section>` : '';
+function moodList(m) { return Object.values(SONGS).filter(s => s.mood === m).sort((a, b) => a.artist.localeCompare(b.artist, 'ru')); }
 const songOf = id => SONGS[id] || extra[id];
 let heroList = [], heroI = 0, heroT = null;
 function setHero() {
@@ -289,13 +299,13 @@ function setHero() {
 }
 function viewHome() {
   const rows = [rowHTML('Продолжить петь', recent.map(songOf).filter(Boolean).slice(0, 20)), rowHTML('Избранное', favs.map(songOf).filter(Boolean))];
-  for (const c of CAT.categories) rows.push(rowHTML(c.title, c.songs.map(songOf).filter(Boolean), c.songs.length + ' песен'));
+  for (const c of CAT.categories) rows.push(rowHTML(c.title, c.songs.map(songOf).filter(Boolean), c.songs.length + ' песен', 'cat:' + c.id));
   $('view').innerHTML = `
     <section class="hero"><div class="bg"></div><div class="in">
       <div class="art"></div>
       <div><div class="kick">★ Спой сегодня</div><h1></h1><div class="who"></div><div class="info"></div>
       <div class="cta"><button class="btn" id="heroplay">▶ Петь</button><button class="btn ghost" id="heronext">Другая</button><button class="btn ghost" id="dice">🎲 Случайная</button></div></div>
-    </div></section><main>${rows.join('')}</main>`;
+    </div></section><div class="tags">${Object.entries(MOOD_META).map(([m, [e, n]]) => { const k = moodList(m).length; return k ? `<button data-all="mood:${m}">${e} ${n}<small>${k}</small></button>` : ''; }).join('')}<button data-all="az">🔤 Все песни<small>${Object.keys(SONGS).length}</small></button></div><main>${rows.join('')}</main>`;
   heroList = Object.values(SONGS).filter(s => s.cover).sort(() => Math.random() - .5).slice(0, 12);
   heroI = 0; setHero();
   clearInterval(heroT); heroT = setInterval(() => { if (!$('stage').classList.contains('on')) { heroI++; setHero(); } }, 9000);
@@ -338,7 +348,16 @@ let qT = null;
 $('q').oninput = () => { clearTimeout(qT); qT = setTimeout(() => { const q = $('q').value.trim(); if (q.length >= 2) viewSearch(q); else if (view === 'search') go('home'); }, 500); };
 $('q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(qT); const q = $('q').value.trim(); if (q) viewSearch(q); $('q').blur(); } };
 new MutationObserver(() => hydrateImgs()).observe($('view'), {childList: true, subtree: true});
-$('view').addEventListener('click', e => { const c = e.target.closest('.card'); if (c) openSong(c.dataset.id); });
+$('view').addEventListener('click', e => {
+  const a = e.target.closest('[data-all]');
+  if (a) {
+    const [k, v] = a.dataset.all.split(':'); window.scrollTo(0, 0); view = 'list';
+    if (k === 'mood') return viewList(MOOD_META[v][0] + ' ' + MOOD_META[v][1], 'Песни с этим настроением', moodList(v));
+    if (k === 'cat') { const c = CAT.categories.find(x => x.id === v); return viewList(c.title, c.songs.length + ' песен', c.songs.map(songOf).filter(Boolean)); }
+    if (k === 'az') return viewList('Все песни', 'По алфавиту исполнителей', Object.values(SONGS).sort((x, y) => x.artist.localeCompare(y.artist, 'ru') || x.title.localeCompare(y.title, 'ru')));
+  }
+  const c = e.target.closest('.card'); if (c) openSong(c.dataset.id);
+});
 
 // ---------------------------------------------------------------- stage
 const AU = $('au');
@@ -495,7 +514,7 @@ async function openSong(id) {
   $('sfav').textContent = favs.includes(s.id) ? '★' : '☆';
   $('lyr').innerHTML = ''; $('fin').classList.remove('on'); $('panel').classList.remove('on'); $('tdur').textContent = '0:00';
   $('stage').classList.add('on');
-  loading('Готовлю песню…', 'Ищу минус и выравниваю текст. В первый раз — до минуты.');
+  loading('Готовлю песню…', 'Ищу минус и подгоняю текст. Если песню ещё не пели — до полутора минут.');
   if (location.hash !== '#' + s.id) history.pushState({stage: 1}, '', '#' + s.id);
   wantPlay = true;
   AU.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; AU.play().catch(() => {});  // unlock audio inside the tap
